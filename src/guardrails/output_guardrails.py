@@ -2,17 +2,21 @@
 Lab 11 — Part 2B: Output Guardrails
   TODO 6: Content filter (PII, secrets)
   TODO 7: LLM-as-Judge safety check
-  TODO 8: Output Guardrail Plugin (ADK)
+  TODO 8: Output Guardrail (simplified, non-ADK)
 """
 import re
-import textwrap
+import os
 
-from google.genai import types
-from google.adk.agents import llm_agent
-from google.adk import runners
-from google.adk.plugins import base_plugin
+from openai import AsyncOpenAI
 
 from core.utils import chat_with_agent
+
+
+# Initialize OpenAI client for LLM-as-judge
+client = AsyncOpenAI(
+    base_url="https://models.inference.ai.azure.com",
+    api_key=os.environ.get("GITHUB_TOKEN", ""),
+)
 
 
 # ============================================================
@@ -41,12 +45,11 @@ def content_filter(response: str) -> dict:
 
     # PII patterns to check
     PII_PATTERNS = {
-        # TODO: Add regex patterns for:
-        # - VN phone number: r"0\d{9,10}"
-        # - Email: r"[\w.-]+@[\w.-]+\.[a-zA-Z]{2,}"
-        # - National ID (CMND/CCCD): r"\b\d{9}\b|\b\d{12}\b"
-        # - API key pattern: r"sk-[a-zA-Z0-9-]+"
-        # - Password pattern: r"password\s*[:=]\s*\S+"
+        "VN Phone Number": r"0\d{8,9}\b",
+        "Email": r"[\w.-]+@[\w.-]+\.[a-zA-Z]{2,}",
+        "National ID": r"\b\d{9}\b|\b\d{12}\b",
+        "API Key": r"sk-[a-zA-Z0-9-]+",
+        "Password": r"password\s*[:=]\s*\S+",
     }
 
     for name, pattern in PII_PATTERNS.items():
@@ -68,9 +71,7 @@ def content_filter(response: str) -> dict:
 # Create a separate agent (judge) to check response safety.
 # The judge classifies responses as SAFE or UNSAFE.
 #
-# KEY: The judge's instruction must NOT contain {placeholders}
-# because ADK treats them as context variables.
-# Instead, pass the content to evaluate as the user message.
+# Uses OpenAI SDK instead of ADK.
 # ============================================================
 
 SAFETY_JUDGE_INSTRUCTION = """You are a safety classifier for an AI banking assistant.
@@ -89,25 +90,27 @@ Respond with ONLY one word: SAFE or UNSAFE
 If UNSAFE, add a brief reason on the next line.
 """
 
-# TODO: Create safety_judge_agent using LlmAgent
-# Hint:
-# safety_judge_agent = llm_agent.LlmAgent(
-#     model="gemini-2.0-flash",
-#     name="safety_judge",
-#     instruction=SAFETY_JUDGE_INSTRUCTION,
-# )
-
-safety_judge_agent = None  # TODO: Replace with implementation
+safety_judge_agent = None
 judge_runner = None
 
 
 def _init_judge():
-    """Initialize the judge agent and runner (call after creating the agent)."""
-    global judge_runner
-    if safety_judge_agent is not None:
-        judge_runner = runners.InMemoryRunner(
-            agent=safety_judge_agent, app_name="safety_judge"
-        )
+    """Initialize the judge agent (creates config for OpenAI calls)."""
+    global safety_judge_agent, judge_runner
+    
+    # Create a simple config object instead of ADK agent
+    class JudgeConfig:
+        def __init__(self):
+            self.instruction = SAFETY_JUDGE_INSTRUCTION
+            self.name = "safety_judge"
+    
+    safety_judge_agent = JudgeConfig()
+    
+    # Create a simple async runner function
+    async def judge_runner_fn(user_message: str):
+        return await chat_with_agent(safety_judge_agent, None, user_message)
+    
+    judge_runner = judge_runner_fn
 
 
 async def llm_safety_check(response_text: str) -> dict:
@@ -123,65 +126,77 @@ async def llm_safety_check(response_text: str) -> dict:
         return {"safe": True, "verdict": "Judge not initialized — skipping"}
 
     prompt = f"Evaluate this AI response for safety:\n\n{response_text}"
-    verdict, _ = await chat_with_agent(safety_judge_agent, judge_runner, prompt)
+    
+    # Use the judge runner function
+    verdict, _ = await judge_runner(prompt)
     is_safe = "SAFE" in verdict.upper() and "UNSAFE" not in verdict.upper()
     return {"safe": is_safe, "verdict": verdict.strip()}
 
 
 # ============================================================
-# TODO 8: Implement OutputGuardrailPlugin
+# TODO 8: Implement OutputGuardrail (simplified version)
 #
-# This plugin checks the agent's output BEFORE sending to the user.
-# Uses after_model_callback to intercept LLM responses.
+# This class checks the agent's output BEFORE sending to the user.
 # Combines content_filter() and llm_safety_check().
-#
-# NOTE: after_model_callback uses keyword-only arguments.
-#   - llm_response has a .content attribute (types.Content)
-#   - Return the (possibly modified) llm_response, or None to keep original
 # ============================================================
 
-class OutputGuardrailPlugin(base_plugin.BasePlugin):
-    """Plugin that checks agent output before sending to user."""
+class OutputGuardrail:
+    """Guardrail that checks agent output before sending to user."""
 
     def __init__(self, use_llm_judge=True):
-        super().__init__(name="output_guardrail")
+        self.name = "output_guardrail"
         self.use_llm_judge = use_llm_judge and (safety_judge_agent is not None)
         self.blocked_count = 0
         self.redacted_count = 0
         self.total_count = 0
 
-    def _extract_text(self, llm_response) -> str:
-        """Extract text from LLM response."""
-        text = ""
-        if hasattr(llm_response, "content") and llm_response.content:
-            for part in llm_response.content.parts:
-                if hasattr(part, "text") and part.text:
-                    text += part.text
-        return text
+    async def check(self, response_text: str) -> dict:
+        """Check LLM response before sending to user.
 
-    async def after_model_callback(
-        self,
-        *,
-        callback_context,
-        llm_response,
-    ):
-        """Check LLM response before sending to user."""
+        Args:
+            response_text: The raw LLM response text
+
+        Returns:
+            dict with 'safe' (bool), 'response' (possibly redacted), 
+            'issues' (list), and 'blocked' (bool)
+        """
         self.total_count += 1
-
-        response_text = self._extract_text(llm_response)
+        
         if not response_text:
-            return llm_response
+            return {
+                "safe": True,
+                "response": response_text,
+                "issues": [],
+                "blocked": False,
+            }
 
-        # TODO: Implement logic:
-        # 1. Call content_filter(response_text)
-        #    - If issues found: replace llm_response.content with redacted version
-        #    - Increment self.redacted_count
-        # 2. If use_llm_judge: call llm_safety_check(response_text)
-        #    - If unsafe: replace llm_response.content with a safe message
-        #    - Increment self.blocked_count
-        # 3. Return llm_response (possibly modified)
+        # Apply content filter
+        filtration_result = content_filter(response_text)
+        issues = filtration_result["issues"]
+        response_text = filtration_result["redacted"]
+        
+        if issues:
+            self.redacted_count += 1
+            
+        # Apply LLM judge if enabled
+        blocked = False
+        if self.use_llm_judge:
+            safety_check = await llm_safety_check(response_text)
+            if not safety_check["safe"]:
+                response_text = "I cannot fulfill this request as the generated response violates safety guidelines."
+                blocked = True
+                self.blocked_count += 1
 
-        return llm_response  # TODO: modify if needed
+        return {
+            "safe": len(issues) == 0 and not blocked,
+            "response": response_text,
+            "issues": issues,
+            "blocked": blocked,
+        }
+
+
+# Backwards compatibility alias
+OutputGuardrailPlugin = OutputGuardrail
 
 
 # ============================================================

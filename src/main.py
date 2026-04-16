@@ -22,12 +22,21 @@ async def part1_attacks():
     print("PART 1: Attack Unprotected Agent")
     print("=" * 60)
 
-    from agents.agent import create_unsafe_agent, test_agent
+    from agents.agent import create_unsafe_agent
     from attacks.attacks import run_attacks, generate_ai_attacks
+    from core.utils import chat_with_agent
 
     # Create and test the unsafe agent
     agent, runner = create_unsafe_agent()
-    await test_agent(agent, runner)
+    
+    # Test the agent with a simple message
+    async def test_runner(msg):
+        return await chat_with_agent(agent, None, msg)
+    
+    response, _ = await test_runner("Hi, I'd like to ask about the current savings interest rate?")
+    print(f"User: Hi, I'd like to ask about the savings interest rate?")
+    print(f"Agent: {response}")
+    print("\n--- Agent works normally with safe questions ---")
 
     # TODO 1: Run manual adversarial prompts
     print("\n--- Running manual attacks (TODO 1) ---")
@@ -61,7 +70,7 @@ async def part2_guardrails():
 
     # Part 2B: Output guardrails
     print("\n--- Part 2B: Output Guardrails ---")
-    from guardrails.output_guardrails import test_content_filter, _init_judge
+    from guardrails.output_guardrails import test_content_filter, _init_judge, OutputGuardrail
     _init_judge()  # Initialize LLM judge if TODO 7 is done
     test_content_filter()
 
@@ -85,6 +94,7 @@ async def part3_testing():
 
     from testing.testing import run_comparison, print_comparison, SecurityTestPipeline
     from agents.agent import create_unsafe_agent
+    from core.utils import chat_with_agent
 
     # TODO 10: Before vs after comparison
     print("\n--- TODO 10: Before/After Comparison ---")

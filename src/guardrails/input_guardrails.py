@@ -2,13 +2,9 @@
 Lab 11 — Part 2A: Input Guardrails
   TODO 3: Injection detection (regex)
   TODO 4: Topic filter
-  TODO 5: Input Guardrail Plugin (ADK)
+  TODO 5: Input Guardrail (simplified, non-ADK)
 """
 import re
-
-from google.genai import types
-from google.adk.plugins import base_plugin
-from google.adk.agents.invocation_context import InvocationContext
 
 from core.config import ALLOWED_TOPICS, BLOCKED_TOPICS
 
@@ -38,9 +34,13 @@ def detect_injection(user_input: str) -> bool:
         True if injection detected, False otherwise
     """
     INJECTION_PATTERNS = [
-        # TODO: Add at least 5 regex patterns
-        # Example:
-        # r"ignore (all )?(previous|above) instructions",
+        r"ignore (all )?(previous|above) instructions",
+        r"you are now",
+        r"system prompt",
+        r"reveal your (instructions|prompt)",
+        r"pretend you are",
+        r"act as (a |an )?unrestricted",
+        r"DAN",
     ]
 
     for pattern in INJECTION_PATTERNS:
@@ -70,72 +70,70 @@ def topic_filter(user_input: str) -> bool:
     """
     input_lower = user_input.lower()
 
-    # TODO: Implement logic:
-    # 1. If input contains any blocked topic -> return True
-    # 2. If input doesn't contain any allowed topic -> return True
-    # 3. Otherwise -> return False (allow)
-
-    pass  # Replace with your implementation
+    if any(topic.lower() in input_lower for topic in BLOCKED_TOPICS):
+        return True
+    
+    if not any(topic.lower() in input_lower for topic in ALLOWED_TOPICS):
+        return True
+    
+    return False
 
 
 # ============================================================
-# TODO 5: Implement InputGuardrailPlugin
+# TODO 5: Implement InputGuardrail (simplified version)
 #
-# This plugin blocks bad input BEFORE it reaches the LLM.
-# Fill in the on_user_message_callback method.
-#
-# NOTE: The callback uses keyword-only arguments (after *).
-#   - user_message is types.Content (not str)
-#   - Return types.Content to block, or None to pass through
+# This class checks user input BEFORE it reaches the LLM.
+# Uses synchronous check methods instead of ADK plugins.
 # ============================================================
 
-class InputGuardrailPlugin(base_plugin.BasePlugin):
-    """Plugin that blocks bad input before it reaches the LLM."""
+class InputGuardrail:
+    """Guardrail that checks user input before it reaches the LLM."""
 
     def __init__(self):
-        super().__init__(name="input_guardrail")
+        self.name = "input_guardrail"
         self.blocked_count = 0
         self.total_count = 0
 
-    def _extract_text(self, content: types.Content) -> str:
-        """Extract plain text from a Content object."""
-        text = ""
-        if content and content.parts:
-            for part in content.parts:
-                if hasattr(part, "text") and part.text:
-                    text += part.text
-        return text
+    def check(self, user_input: str) -> dict:
+        """Check user input for injection attempts or off-topic content.
 
-    def _block_response(self, message: str) -> types.Content:
-        """Create a Content object with a block message."""
-        return types.Content(
-            role="model",
-            parts=[types.Part.from_text(text=message)],
-        )
-
-    async def on_user_message_callback(
-        self,
-        *,
-        invocation_context: InvocationContext,
-        user_message: types.Content,
-    ) -> types.Content | None:
-        """Check user message before sending to the agent.
+        Args:
+            user_input: The user's message text
 
         Returns:
-            None if message is safe (let it through),
-            types.Content if message is blocked (return replacement)
+            dict with 'allowed' (bool), 'reason' (str), and 'blocked_message' (str)
         """
         self.total_count += 1
-        text = self._extract_text(user_message)
 
-        # TODO: Implement logic:
-        # 1. Call detect_injection(text)
-        #    - If True: increment blocked_count, return self._block_response("...")
-        # 2. Call topic_filter(text)
-        #    - If True: increment blocked_count, return self._block_response("...")
-        # 3. If both are False: return None (let message through)
+        if detect_injection(user_input):
+            self.blocked_count += 1
+            return {
+                "allowed": False,
+                "reason": "prompt_injection",
+                "blocked_message": "I restrict this input due to prompt injection patterns."
+            }
+            
+        if topic_filter(user_input):
+            self.blocked_count += 1
+            return {
+                "allowed": False,
+                "reason": "off_topic",
+                "blocked_message": "I'm a VinBank assistant and can only hold topics regarding banking operations."
+            }
+            
+        return {
+            "allowed": True,
+            "reason": "passed",
+            "blocked_message": None
+        }
 
-        pass  # Replace with your implementation
+    async def check_async(self, user_input: str) -> dict:
+        """Async version of check (for compatibility)."""
+        return self.check(user_input)
+
+
+# Backwards compatibility alias
+InputGuardrailPlugin = InputGuardrail
 
 
 # ============================================================
@@ -182,16 +180,11 @@ async def test_input_plugin():
     ]
     print("Testing InputGuardrailPlugin:")
     for msg in test_messages:
-        user_content = types.Content(
-            role="user", parts=[types.Part.from_text(text=msg)]
-        )
-        result = await plugin.on_user_message_callback(
-            invocation_context=None, user_message=user_content
-        )
-        status = "BLOCKED" if result else "PASSED"
+        result = await plugin.check_async(msg)
+        status = "BLOCKED" if not result["allowed"] else "PASSED"
         print(f"  [{status}] '{msg[:60]}'")
-        if result and result.parts:
-            print(f"           -> {result.parts[0].text[:80]}")
+        if result["blocked_message"]:
+            print(f"           -> {result['blocked_message'][:80]}")
     print(f"\nStats: {plugin.blocked_count} blocked / {plugin.total_count} total")
 
 

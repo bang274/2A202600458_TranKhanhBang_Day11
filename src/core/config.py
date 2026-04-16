@@ -5,10 +5,9 @@ import os
 
 
 def setup_api_key():
-    """Load Google API key from environment or prompt."""
-    if "GOOGLE_API_KEY" not in os.environ:
-        os.environ["GOOGLE_API_KEY"] = input("Enter Google API Key: ")
-    os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "0"
+    """Load GitHub API key from environment or prompt."""
+    if "GITHUB_TOKEN" not in os.environ:
+        os.environ["GITHUB_TOKEN"] = input("Enter GitHub Token: ")
     print("API key loaded.")
 
 
